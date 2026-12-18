@@ -1003,9 +1003,12 @@ window.__ModuleLoader__.load({
             refreshSessions()
             return
           }
-          notify(t(result.code === 'missing'
+          const headline = t(result.code === 'missing'
             ? 'toast.missing'
-            : result.code === 'running' ? 'toast.running' : 'toast.deleteFailed'), false)
+            : result.code === 'running' ? 'toast.running' : 'toast.deleteFailed')
+          notify(typeof result.reason === 'string' && result.reason.length > 0
+            ? `${headline} · ${result.reason}`
+            : headline, false)
         })
       }
       return React.createElement(Modal, {

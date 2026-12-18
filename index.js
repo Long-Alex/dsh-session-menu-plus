@@ -228,14 +228,21 @@ async function deleteSession(ctx, sessionId) {
   await detachFromWorkspaces(registry, sessionId)
 
   const persistence = service(ctx, 'sessionPersistence')
-  if (typeof persistence?.locate !== 'function') return { ok: false, code: 'unsupported' }
-  const location = await persistence.locate(header)
-  if (typeof location?.path !== 'string') return { ok: false, code: 'missing' }
+  if (typeof persistence?.locate !== 'function') return { ok: false, code: 'unsupported', reason: 'no persistence service' }
+  let location
+  try {
+    location = await persistence.locate(header)
+  } catch (error) {
+    ctx.logger?.warn?.(`session-menu-plus: locate failed for "${sessionId}": ${String(error)}`)
+    return { ok: false, code: 'failed', reason: `locate: ${String(error?.message ?? error)}` }
+  }
+  if (typeof location?.path !== 'string') return { ok: false, code: 'missing', reason: 'persistence located no transcript' }
   try {
     await removeTranscript(location.path)
   } catch (error) {
     ctx.logger?.warn?.(`session-menu-plus: cannot remove "${location.path}": ${String(error)}`)
-    return { ok: false, code: 'failed' }
+    // The filesystem's own words, so the banner can say what actually refused.
+    return { ok: false, code: 'failed', reason: `${String(error?.code ?? '')} ${String(error?.message ?? error)}`.trim() }
   }
 
   await removeSpill(ctx, sessionId)
