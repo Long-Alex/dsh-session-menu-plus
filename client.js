@@ -820,9 +820,22 @@ window.__ModuleLoader__.load({
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId }),
         })
-        return await response.json()
-      } catch {
-        return { ok: false, code: 'failed' }
+        let body
+        try {
+          body = await response.json()
+        } catch {
+          body = undefined
+        }
+        // The status is always a clue, even when the body carries none.
+        if (body?.ok === false) {
+          return body.reason === undefined && response.status >= 400
+            ? { ...body, reason: `HTTP ${response.status}` }
+            : body
+        }
+        if (body?.ok !== true) return { ok: false, code: 'failed', reason: `HTTP ${response.status} with no outcome` }
+        return body
+      } catch (error) {
+        return { ok: false, code: 'failed', reason: `request: ${String(error?.message ?? error)}` }
       }
     }
 

@@ -292,7 +292,8 @@ export function apply(ctx) {
           respond(response, 200, await handle(hostCtx, sessionId, body))
         } catch (error) {
           hostCtx.logger?.warn?.(`session-menu-plus: ${path} failed: ${String(error)}`)
-          respond(response, 500, { ok: false, code: 'failed' })
+          // The throw's own words, so a 500 is never a bare "delete failed".
+          respond(response, 500, { ok: false, code: 'failed', reason: `${String(error?.name ?? 'Error')}: ${String(error?.message ?? error)}` })
         }
       },
     }), `dsh-session-menu-plus: ${path}`)
