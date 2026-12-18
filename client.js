@@ -20,8 +20,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const {
-      Button, IconCheckCircleFillRegular, IconCheckCircleOutlineRegular, IconDownloadOutlineRegular,
-      IconTrashOutlineRegular, MenuItemButton, Modal, StateDot, Toast,
+      Button, IconFolderOpenOutlineRegular, IconTrashOutlineRegular, MenuItemButton, Modal, Toast,
     } = require('@deepseek-ai/dsh-client-ui-primitives')
 
     /** Dictionary namespace owned by this plugin. */
@@ -29,22 +28,28 @@ window.__ModuleLoader__.load({
 
     /** Simplified Chinese dictionary. */
     const zh = {
-      'menu.markRead': '标记为已读',
-      'menu.markUnread': '标记为未读',
-      'menu.exportMarkdown': '导出为 Markdown',
       'menu.deleteSession': '删除会话',
+      'menu.moveSession': '移到其它工作区…',
+      'move.dialog.title': '移到其它工作区',
+      'move.dialog.desc': '把“{title}”移入所选工作区。',
+      'move.dialog.label': '目标工作区',
+      'move.dialog.empty': '还没有其它工作区',
+      'move.dialog.emptyHint': '先添加一个工作区，再移动会话。',
+      'move.dialog.untitled': '未命名工作区',
+      'move.dialog.action': '移到此处',
+      'move.dialog.pending': '正在移动…',
+      'move.dialog.missing': '目标工作区已不存在，请刷新后重试',
+      'move.toast.moved': '已移到“{title}”',
+      'move.toast.failed': '移动失败，请稍后重试',
       'delete.confirm.title': '删除此会话？',
       'session.untitled': '未命名',
       'delete.confirm.desc': '“{title}”的会话记录将从本机永久删除，无法恢复。',
       'delete.confirm.action': '删除会话',
       'delete.confirm.pending': '正在删除会话…',
-      'toast.exported': '会话已导出',
-      'toast.exportFailed': '导出失败，请稍后重试',
       'toast.deleted': '会话已删除',
       'toast.deleteFailed': '删除失败，请稍后重试',
       'toast.missing': '该会话已不存在',
       'toast.running': '该会话正在运行，等它结束后再删',
-      'unread.mark': '未读',
       'file.menu.openTerminal': '在终端中打开',
       'file.menu.createFile': '新建文件',
       'file.menu.createFolder': '新建文件夹',
@@ -93,22 +98,28 @@ window.__ModuleLoader__.load({
 
     /** English dictionary. */
     const en = {
-      'menu.markRead': 'Mark as read',
-      'menu.markUnread': 'Mark as unread',
-      'menu.exportMarkdown': 'Export as Markdown',
       'menu.deleteSession': 'Delete session',
+      'menu.moveSession': 'Move to another workspace…',
+      'move.dialog.title': 'Move to another workspace',
+      'move.dialog.desc': 'Move “{title}” into the chosen workspace.',
+      'move.dialog.label': 'Target workspace',
+      'move.dialog.empty': 'No other workspace yet',
+      'move.dialog.emptyHint': 'Add a workspace first, then move the session.',
+      'move.dialog.untitled': 'Untitled workspace',
+      'move.dialog.action': 'Move here',
+      'move.dialog.pending': 'Moving…',
+      'move.dialog.missing': 'That workspace no longer exists. Refresh and try again',
+      'move.toast.moved': 'Moved to “{title}”',
+      'move.toast.failed': 'Could not move the session. Try again',
       'delete.confirm.title': 'Delete this session?',
       'session.untitled': 'Untitled',
       'delete.confirm.desc': '“{title}” will be deleted from this device permanently. This cannot be undone.',
       'delete.confirm.action': 'Delete session',
       'delete.confirm.pending': 'Deleting session…',
-      'toast.exported': 'Session exported',
-      'toast.exportFailed': 'Could not export the session. Try again',
       'toast.deleted': 'Session deleted',
       'toast.deleteFailed': 'Could not delete the session. Try again',
       'toast.missing': 'That session no longer exists',
       'toast.running': 'That session is running. Delete it once it settles',
-      'unread.mark': 'Unread',
       'file.menu.openTerminal': 'Open in terminal',
       'file.menu.createFile': 'New file',
       'file.menu.createFolder': 'New folder',
@@ -771,11 +782,15 @@ window.__ModuleLoader__.load({
     const styles = `
 .smp-danger:not(:disabled){color:var(--dsw-alias-state-error-primary)}
 .smp-status{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
-.smp-unread{display:inline-flex;align-items:center;justify-content:center;width:16px;height:20px;flex:none}
+.smp-field{display:flex;flex-direction:column;gap:8px}
+.smp-label{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
+.smp-select{border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-button-elevated-fill);color:var(--dsw-alias-label-primary);padding:6px 8px;font:inherit;font-size:13px;min-height:32px}
 `
 
     /** The one confirmation awaiting an answer, and the one notice on screen. */
     let pending = null
+    /** The Session the workspace picker is open for. */
+    let moving = null
     let notice = null
     let sequence = 0
     const listeners = new Set()
@@ -791,51 +806,41 @@ window.__ModuleLoader__.load({
       return () => { listeners.delete(listener) }
     }
 
-    /** Storage key for the Session ids this Client marks unread. */
-    const UNREAD_KEY = 'dsh-session-menu-plus:unread'
-
-    /**
-     * Read the persisted unread set, ignoring a payload this plugin cannot parse.
-     * @returns the stored ids, or an empty set.
-     */
-    function loadUnread() {
-      try {
-        const raw = window.localStorage.getItem(UNREAD_KEY)
-        if (raw === null) return new Set()
-        const parsed = JSON.parse(raw)
-        return new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : [])
-      } catch {
-        return new Set()
-      }
+    /** Subscribe one overlay entry to the workspace list's own updates. */
+    function subscribeWorkspaces(listener) {
+      const store = ctx.get('workspaces')?.list
+      if (store === undefined) return () => {}
+      return store.subscribe(listener)
     }
 
-    /** Session ids marked unread. Replaced on every write so snapshots stay comparable. */
-    let unread = loadUnread()
-
-    /**
-     * Persist the unread set and publish it to every mounted outlet.
-     * @param next - the set to keep.
-     */
-    function writeUnread(next) {
-      unread = next
-      try {
-        window.localStorage.setItem(UNREAD_KEY, JSON.stringify([...next]))
-      } catch {
-        // A Client whose storage is full or blocked still gets the in-memory mark.
-      }
-      publish()
+    /** The workspace that currently owns one Session, when the registry still lists it. */
+    function ownerWorkspace(snapshot, sessionId) {
+      if (snapshot === undefined) return undefined
+      return snapshot.items.find(row => row.sessionIds?.includes(sessionId) === true)?.workspaceId
     }
 
-    // Another window sharing this storage keeps the same marks.
-    window.addEventListener('storage', (event) => {
-      if (event.key !== UNREAD_KEY) return
-      unread = loadUnread()
-      publish()
-    })
+    /**
+     * Ask the Host to re-file one Session under another workspace.
+     * @param sessionId - stored Session identity.
+     * @param workspaceId - the workspace the picker chose.
+     * @returns the Host outcome, or a failed one when the route did not answer.
+     */
+    async function requestMove(sessionId, workspaceId) {
+      try {
+        const response = await fetch('/session-menu-plus/move', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId, workspaceId }),
+        })
+        return await response.json()
+      } catch {
+        return { ok: false, code: 'failed' }
+      }
+    }
 
     const usePending = () => React.useSyncExternalStore(subscribe, () => pending)
+    const useMoving = () => React.useSyncExternalStore(subscribe, () => moving)
     const useNotice = () => React.useSyncExternalStore(subscribe, () => notice)
-    const useUnread = () => React.useSyncExternalStore(subscribe, () => unread)
 
     /** Show one notice; a new key restarts the banner. */
     function notify(text, success) {
@@ -862,108 +867,92 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Ask the Host for one Session's Markdown export.
-     * @param sessionId - stored Session identity.
-     * @returns the payload, or a failed outcome when the route did not answer.
+     * Menu row (order 480): opens the workspace picker for this Session.
+     * @param props - slot owner props.
      */
-    async function requestExport(sessionId) {
-      try {
-        const response = await fetch('/session-menu-plus/export', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId }),
-        })
-        return await response.json()
-      } catch {
-        return { ok: false, code: 'failed' }
+    function MoveSessionMenuItem({ sessionId, displayTitle, useMenuOpenState, t }) {
+      const [, setMenuOpen] = useMenuOpenState()
+      return React.createElement(MenuItemButton, {
+        icon: React.createElement(IconFolderOpenOutlineRegular, { size: 14 }),
+        onSelect: () => {
+          setMenuOpen(false)
+          moving = { sessionId, displayTitle }
+          publish()
+        },
+      }, t('menu.moveSession'))
+    }
+
+    /** `shell.overlay` entry: the workspace picker for the Session awaiting an answer. */
+    function MoveSessionDialog({ t }) {
+      const target = useMoving()
+      if (target === null) return null
+      return React.createElement(MoveSessionForm, { key: target.sessionId, target, t })
+    }
+
+    /**
+     * One workspace picker: its in-flight state dies with it.
+     * @param props - the target Session and the namespace-bound lookup.
+     */
+    function MoveSessionForm({ target, t }) {
+      const workspaces = React.useSyncExternalStore(
+        subscribeWorkspaces,
+        () => ctx.get('workspaces')?.list.getSnapshot(),
+      )
+      const others = (workspaces?.items ?? []).filter(row => row.workspaceId !== ownerWorkspace(workspaces, target.sessionId))
+      const [chosen, setChosen] = React.useState(others[0]?.workspaceId ?? '')
+      const [moving, setMoving] = React.useState(false)
+      const close = () => {
+        if (moving) return
+        moving = null
+        publish()
       }
-    }
-
-    /**
-     * Hand one text payload to the browser as a download; the browser owns the destination.
-     * @param content - file text.
-     * @param filename - name the browser suggests.
-     * @param mediaType - media type the browser records.
-     */
-    function saveText(content, filename, mediaType) {
-      const url = URL.createObjectURL(new Blob([content], { type: `${mediaType};charset=utf-8` }))
-      const anchor = window.document.createElement('a')
-      anchor.href = url
-      anchor.download = filename
-      anchor.rel = 'noopener'
-      anchor.click()
-      URL.revokeObjectURL(url)
-    }
-
-    /**
-     * Ask the Host for the Markdown export and save it, reporting through the notice seat.
-     * @param sessionId - Session to export.
-     * @param t - localized lookup for this plugin's namespace.
-     */
-    function exportNow(sessionId, t) {
-      void requestExport(sessionId).then((result) => {
-        if (result.ok) {
-          saveText(result.content, result.filename, result.mediaType)
-          notify(t('toast.exported'), true)
-          return
-        }
-        notify(t(result.code === 'missing' ? 'toast.missing' : 'toast.exportFailed'), false)
-      })
-    }
-
-    /**
-     * Row mark (leading cell): the unread dot for a Session this Client marked unread.
-     *
-     * The row offers this 16px cell to the seat only while its own state is idle,
-     * so the dot never competes with a running or pending status marker.
-     * @param props - slot owner props.
-     */
-    function UnreadMark({ sessionId, t }) {
-      const marked = useUnread()
-      if (marked.has(sessionId) === false) return null
-      return React.createElement('span', {
-        className: 'smp-unread',
-        role: 'img',
-        'aria-label': t('unread.mark'),
-      }, React.createElement(StateDot, { state: 'done' }))
-    }
-
-    /**
-     * Menu row (order 440): flips this Session between read and unread.
-     * @param props - slot owner props.
-     */
-    function MarkUnreadMenuItem({ sessionId, useMenuOpenState, t }) {
-      const [, setMenuOpen] = useMenuOpenState()
-      const marked = useUnread()
-      const isUnread = marked.has(sessionId)
-      return React.createElement(MenuItemButton, {
-        icon: React.createElement(
-          isUnread ? IconCheckCircleOutlineRegular : IconCheckCircleFillRegular,
-          { size: 14 },
-        ),
-        onSelect: () => {
-          setMenuOpen(false)
-          const next = new Set(unread)
-          if (isUnread) next.delete(sessionId)
-          else next.add(sessionId)
-          writeUnread(next)
-        },
-      }, t(isUnread ? 'menu.markRead' : 'menu.markUnread'))
-    }
-
-    /**
-     * Menu row (order 460): writes this Session out as Markdown.
-     * @param props - slot owner props.
-     */
-    function ExportMenuItem({ sessionId, useMenuOpenState, t }) {
-      const [, setMenuOpen] = useMenuOpenState()
-      return React.createElement(MenuItemButton, {
-        icon: React.createElement(IconDownloadOutlineRegular, { size: 14 }),
-        onSelect: () => {
-          setMenuOpen(false)
-          exportNow(sessionId, t)
-        },
-      }, t('menu.exportMarkdown'))
+      const confirm = () => {
+        if (chosen === '') return
+        setMoving(true)
+        void requestMove(target.sessionId, chosen).then((result) => {
+          moving = null
+          if (result.ok) {
+            notify(t('move.toast.moved', { title: result.title ?? t('move.dialog.untitled') }), true)
+            try {
+              void ctx.get('sessions')?.refresh?.()
+            } catch {
+              // The row moves on the next catalog pull either way.
+            }
+            return
+          }
+          notify(t(result.code === 'missing' ? 'move.dialog.missing' : 'move.toast.failed'), false)
+        })
+      }
+      return React.createElement(Modal, {
+        open: true,
+        onClose: close,
+        closeLabel: t('close'),
+        title: t('move.dialog.title'),
+        description: t('move.dialog.desc', { title: target.displayTitle || t('session.untitled') }),
+        footer: React.createElement(React.Fragment, null,
+          React.createElement(Button, { variant: 'outline', disabled: moving, onClick: close }, t('cancel')),
+          React.createElement(Button, {
+            variant: 'primary', disabled: moving || chosen === '', onClick: confirm,
+          }, t('move.dialog.action'))),
+      }, others.length === 0
+        ? React.createElement('div', { className: 'smp-status', role: 'status' },
+          `${t('move.dialog.empty')} ${t('move.dialog.emptyHint')}`)
+        : React.createElement('div', { className: 'smp-field' },
+          React.createElement('label', { className: 'smp-label', htmlFor: 'smp-move-workspace' },
+            t('move.dialog.label')),
+          React.createElement('select', {
+            id: 'smp-move-workspace',
+            className: 'smp-select',
+            value: chosen,
+            disabled: moving,
+            onChange: event => setChosen(event.target.value),
+          }, others.map(row => React.createElement('option', {
+            key: row.workspaceId,
+            value: row.workspaceId,
+          }, row.title ?? t('move.dialog.untitled'))))),
+      moving === false
+        ? null
+        : React.createElement('div', { className: 'smp-status', role: 'status' }, t('move.dialog.pending')))
     }
 
     /** Menu row (order 500): the destructive action that raises the confirmation. */
@@ -1049,7 +1038,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    const inject = ['slots', 'locale', 'sessions']
+    const inject = ['slots', 'locale', 'sessions', 'workspaces']
 
     /** @param ctx - Client context owning slots, locale, and the browser document. */
     function apply(ctx) {
@@ -1090,50 +1079,16 @@ window.__ModuleLoader__.load({
 
       ctx.slots.inject('shell.overlay', () => [
         ctx.slots.register({ name: 'shell.overlay', id: 'session-menu-plus-dialog', order: 100, locale: NS }, DeleteSessionDialog),
+        ctx.slots.register({ name: 'shell.overlay', id: 'session-menu-plus-move', order: 105, locale: NS }, MoveSessionDialog),
         ctx.slots.register({ name: 'shell.overlay', id: 'session-menu-plus-notice', order: 110 }, SessionMenuNotice),
       ])
 
-      // Reading a Session clears *its* mark, and only when that Session becomes
-      // the one the main view holds. The id is resolved the same way the browser
-      // resolves the highlighted row, so the two never disagree.
-      ctx.effect(() => {
-        const shown = () => Object.values(ctx.sessions.list.getSnapshot().byId)
-          .find(row => (row.retainedBy.mainView ?? 0) > 0)?.id
-        let current = shown()
-        const clearSwitch = () => {
-          const next = shown()
-          if (next === undefined || next === current) return
-          current = next
-          if (unread.has(next) === false) return
-          const marked = new Set(unread)
-          marked.delete(next)
-          writeUnread(marked)
-        }
-        const stop = ctx.sessions.list.subscribe(clearSwitch)
-        clearSwitch()
-        return stop
-      }, 'session-menu-plus: showing a Session clears its mark')
-
-      ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({
-        name: 'sidebar.session.row.leading',
-        id: 'session-menu-plus.unread',
-        order: 20,
-        locale: NS,
-      }, UnreadMark))
-
       ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
         name: 'sidebar.workspaces.session.menu.item',
-        id: 'session-menu-plus.unread',
-        order: 50,
+        id: 'session-menu-plus.move',
+        order: 480,
         locale: NS,
-      }, MarkUnreadMenuItem))
-
-      ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
-        name: 'sidebar.workspaces.session.menu.item',
-        id: 'session-menu-plus.export',
-        order: 460,
-        locale: NS,
-      }, ExportMenuItem))
+      }, MoveSessionMenuItem))
 
       ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
         name: 'sidebar.workspaces.session.menu.item',

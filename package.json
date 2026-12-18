@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-menu-plus",
-  "version": "1.5.10",
-  "description": "DeepSeek Harness plugin: right-click opening and extra Session actions in the sidebar Session menu",
+  "version": "1.6.0",
+  "description": "DeepSeek Harness plugin: a Session menu on right-click, Session move between workspaces, Session deletion, and the file and directory rows 0.3 does not ship",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -59,5 +59,8 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.4"
   }
 }

@@ -59,7 +59,7 @@ async function mount(options = {}) {
   const load = specifier => (specifier === 'react' ? React : new Proxy({}, { get: (_target, name) => String(name) }))
   const module = context.__loaded.factory(load)
   assert.equal(typeof module.apply, 'function')
-  assert.deepEqual([...module.inject], ['slots', 'locale', 'sessions'])
+  assert.deepEqual([...module.inject], ['slots', 'locale', 'sessions', 'workspaces'])
   assert.equal(typeof module.fileMenu.registerFileMenu, 'function')
 
   const menus = []

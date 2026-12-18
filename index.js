@@ -19,14 +19,11 @@ import { registerFsRoutes } from './fs-ops.js'
 /** Route the Client's confirmation calls. */
 const DELETE_ROUTE = '/session-menu-plus/delete'
 
-/** Route the Client's export calls. */
-const EXPORT_ROUTE = '/session-menu-plus/export'
+/** Route the Client's workspace picker calls. */
+const MOVE_ROUTE = '/session-menu-plus/move'
 
-/** Media type and extension the browser needs to offer a save. */
-const EXPORT_MEDIA = { mediaType: 'text/markdown', extension: 'md' }
-
-/** How much of one tool argument or result an export keeps before eliding it. */
-const EXPORT_CLIP = 4000
+/** A workspace identity from the registry; anything else never reaches it. */
+const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** A stored Session identity; anything else never reaches the host services. */
 const SESSION_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -195,141 +192,67 @@ async function readLog(ctx, sessionId) {
 }
 
 /**
- * Shorten one long value for a Markdown export.
- * @param value - raw text.
- * @returns the text, or its head plus how much was elided.
- */
-function clip(value) {
-  const text = String(value ?? '')
-  if (text.length <= EXPORT_CLIP) return text
-  return `${text.slice(0, EXPORT_CLIP)}\n… ${text.length - EXPORT_CLIP} more characters`
-}
-
-/**
- * Fence one block so its own backticks cannot end the fence early.
- * @param value - raw text.
- * @param language - fence info string.
- * @returns a fenced code block.
- */
-function fence(value, language) {
-  const text = clip(value)
-  const hasFence = /`{3,}/.test(text)
-  const marker = hasFence ? '~~~~' : '```'
-  return `${marker}${language}\n${text}\n${marker}`
-}
-
-/**
- * Join one message's text parts, ignoring reasoning and tool-call blocks: tool
- * calls are read from their own events so arguments and results stay paired.
- * @param content - message content blocks.
- * @returns the text, or an empty string.
- */
-function messageText(content) {
-  if (Array.isArray(content) === false) return ''
-  return content
-    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text.trim())
-    .filter((text) => text.length > 0)
-    .join('\n\n')
-}
-
-/**
- * Render one Session's event stream as Markdown: a header, then each turn's user
- * text, assistant text, and every tool call with its arguments and result.
- * @param header - the Session's immutable header.
- * @param events - committed events in seq order.
- * @param exportedAt - export timestamp for the header line.
- * @returns the Markdown document.
- */
-export function renderMarkdown(header, events, exportedAt) {
-  let title
-  const turns = []
-  const calls = new Map()
-  for (const event of events) {
-    const data = event?.data ?? {}
-    if (event?.type === 'session/title' && typeof data.title === 'string' && data.title.length > 0) {
-      title = data.title
-      continue
-    }
-    if (event?.type === 'turn/start') {
-      turns.push({ turn: data.turn ?? turns.length + 1, time: event.time, blocks: [] })
-      continue
-    }
-    const turn = turns[turns.length - 1]
-    if (turn === undefined) continue
-    if (event.type === 'user/message') {
-      const text = messageText(data.content)
-      if (text.length > 0) turn.blocks.push(`**User**\n\n${text}`)
-    } else if (event.type === 'assistant/message') {
-      const text = messageText(data.message?.content)
-      if (text.length > 0) turn.blocks.push(`**Assistant**\n\n${text}`)
-    } else if (event.type === 'tool/call') {
-      calls.set(data.callId, { name: data.name, arguments: data.arguments, turn })
-    } else if (event.type === 'tool/result') {
-      const callId = data.toolCallId ?? data.message?.toolCallId
-      const call = calls.get(callId)
-      const result = messageText(data.message?.content)
-      calls.delete(callId)
-      const target = call?.turn ?? turn
-      const parts = [`**Tool · \`${call?.name ?? 'unknown'}\`**`]
-      if (typeof call?.arguments === 'string' && call.arguments.length > 0) {
-        parts.push(`<details><summary>Arguments</summary>\n\n${fence(call.arguments, 'json')}\n\n</details>`)
-      }
-      parts.push(`<details><summary>Result</summary>\n\n${fence(result, 'text')}\n\n</details>`)
-      target.blocks.push(parts.join('\n\n'))
-    }
-  }
-
-  // A call whose result never arrived still belongs in the transcript.
-  for (const [, call] of calls) {
-    const parts = [`**Tool · \`${call.name ?? 'unknown'}\`**`]
-    if (typeof call.arguments === 'string' && call.arguments.length > 0) {
-      parts.push(`<details><summary>Arguments</summary>\n\n${fence(call.arguments, 'json')}\n\n</details>`)
-    }
-    parts.push('_No result was recorded._')
-    call.turn.blocks.push(parts.join('\n\n'))
-  }
-
-  const lines = [
-    `# ${title ?? header.id}`,
-    '',
-    `- Session: \`${header.id}\``,
-    ...(typeof header.cwd === 'string' ? [`- Working directory: \`${header.cwd}\``] : []),
-    ...(typeof header.createdAt === 'number' ? [`- Started: ${new Date(header.createdAt).toISOString()}`] : []),
-    ...(typeof header.agentPreset === 'string' ? [`- Agent preset: \`${header.agentPreset}\``] : []),
-    `- Exported: ${exportedAt}`,
-  ]
-  for (const turn of turns) {
-    if (turn.blocks.length === 0) continue
-    const when = typeof turn.time === 'number' ? ` · ${new Date(turn.time).toISOString()}` : ''
-    lines.push('', '---', '', `## Turn ${turn.turn}${when}`, '', turn.blocks.join('\n\n'))
-  }
-  return `${lines.join('\n').trimEnd()}\n`
-}
-
-/**
- * Build the Markdown export payload for one Session: the stored events rendered
- * for reading.
+ * Re-file one Session under another workspace.
+ *
+ * The registry is the only writer of workspace membership, so the move is its
+ * own `detachSession` + `attachSession` pair, refused before any write when
+ * either side does not hold, and refused outright for a Session with running
+ * work — the catalog would otherwise re-index a Session whose cwd disagrees
+ * with the workspace it just joined.
+ *
+ * Membership is what the sidebar groups by; a Session keeps its stored `cwd`,
+ * so its files and tools still work in the directory it was started in.
  * @param ctx - Host context.
- * @param sessionId - Session to export.
- * @returns the outcome the Client turns into a download.
+ * @param sessionId - stored Session identity.
+ * @param targetId - the workspace the picker chose.
+ * @returns the outcome the Client turns into a notice.
  */
-async function exportSession(ctx, sessionId) {
-  const sessions = service(ctx, 'sessions')
-  const live = sessions?.get?.(sessionId)
-  if (live !== undefined) {
-    try {
-      await sessions.flush?.(live)
-    } catch {
-      // Export what is already durable rather than failing the whole export.
-    }
-  }
-  const log = await readLog(ctx, sessionId)
-  if (log?.header === undefined) return { ok: false, code: 'missing' }
+async function moveSession(ctx, sessionId, targetId) {
+  if (typeof targetId !== 'string' || WORKSPACE_ID.test(targetId) === false) return { ok: false, code: 'invalid' }
+  const registry = service(ctx, 'workspaceRegistry')
+  if (registry === undefined) return { ok: false, code: 'unsupported' }
 
-  const content = renderMarkdown(log.header, log.events, new Date().toISOString())
-  const { mediaType, extension } = EXPORT_MEDIA
-  return { ok: true, mediaType, filename: `${sessionId}.${extension}`, content }
+  if (service(ctx, 'agents')?.get?.(sessionId)?.status === 'running') return { ok: false, code: 'running' }
+
+  let workspaces
+  try {
+    workspaces = registry.list()
+  } catch {
+    return { ok: false, code: 'failed' }
+  }
+  const source = workspaces.find((workspace) => workspace.sessionIds?.includes(sessionId) === true)
+  const target = workspaces.find((workspace) => workspace.id === targetId)
+  if (target === undefined) return { ok: false, code: 'missing' }
+  if (source === undefined) return { ok: false, code: 'unattached' }
+  if (source.id === target.id) return { ok: false, code: 'same' }
+  if (target.status !== undefined) {
+    let state
+    try {
+      state = await target.status()
+    } catch {
+      state = undefined
+    }
+    if (state === 'missing-dir') return { ok: false, code: 'target-missing' }
+  }
+
+  try {
+    await source.detachSession(sessionId)
+    await target.attachSession(sessionId)
+  } catch (error) {
+    ctx.logger?.warn?.(`session-menu-plus: cannot move "${sessionId}": ${String(error)}`)
+    // Put the row back where the reader left it when the attach side failed.
+    try {
+      // The registry's in-memory list is not the authority here: a detach that
+      // threw leaves it stale either way, so the restore always runs.
+      await source.attachSession(sessionId)
+    } catch {
+      // A refused restore still leaves the registry consistent: the row is detached, not duplicated.
+    }
+    return { ok: false, code: 'failed' }
+  }
+
+  const title = typeof target.title === 'string' && target.title.length > 0 ? target.title : target.path
+  return { ok: true, title }
 }
 
 /**
@@ -429,7 +352,7 @@ export function apply(ctx) {
             respond(response, 400, { ok: false, code: 'invalid' })
             return
           }
-          respond(response, 200, await handle(hostCtx, sessionId))
+          respond(response, 200, await handle(hostCtx, sessionId, body))
         } catch (error) {
           hostCtx.logger?.warn?.(`session-menu-plus: ${path} failed: ${String(error)}`)
           respond(response, 500, { ok: false, code: 'failed' })
@@ -440,7 +363,7 @@ export function apply(ctx) {
 
   ctx.inject(['webServer', 'connection'], (hostCtx) => {
     mount(hostCtx, DELETE_ROUTE, (host, sessionId) => deleteSession(host, sessionId))
-    mount(hostCtx, EXPORT_ROUTE, exportSession)
+    mount(hostCtx, MOVE_ROUTE, (host, sessionId, body) => moveSession(host, sessionId, body?.workspaceId))
     registerFsRoutes(hostCtx, { readHeader, readLog })
   })
 }
