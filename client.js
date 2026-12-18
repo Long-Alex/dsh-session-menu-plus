@@ -15,10 +15,11 @@
  * @module dsh-session-menu-plus
  */
 
-window.__ModuleLoader__.load({
+// The whole bundle lives in one expression: a re-executed script may not declare
+// any top-level binding, and 0.3's loader needs the record registered the moment
+// this script finishes.
+;(() => window.__ModuleLoader__.load({
   id: 'dsh-session-menu-plus',
-  /** The face `create()` hands back, filled by the first `factory()` call. */
-  face: undefined,
   factory(require) {
     const React = require('react')
     const {
@@ -1325,7 +1326,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    const face = {
+    return {
       inject,
       apply,
       // Test seam for the inlined file menu: the browser check drives the
@@ -1333,16 +1334,5 @@ window.__ModuleLoader__.load({
       // Loader reads `inject` and `apply` and ignores this key.
       fileMenu: { registerFileMenu, zh, en },
     }
-    this.face = face
-    return face
   },
-  /**
-   * 0.3's modular context constructs each module and calls this with
-   * `{ options }`; 0.2 read `inject`/`apply` off the recorded object. Both find
-   * the same face, so one record serves either loader.
-   * @returns the module face.
-   */
-  create() {
-    return this.face
-  },
-})
+}))()
