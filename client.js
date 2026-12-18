@@ -15,7 +15,8 @@
  * @module dsh-session-menu-plus
  */
 
-window.__ModuleLoader__.load({
+/** The module face this bundle registers: the Client half's `inject`, `apply`, and test seam. */
+const SESSION_MENU_PLUS_CLIENT = {
   id: 'dsh-session-menu-plus',
   factory(require) {
     const React = require('react')
@@ -1331,5 +1332,22 @@ window.__ModuleLoader__.load({
       // Loader reads `inject` and `apply` and ignores this key.
       fileMenu: { registerFileMenu, zh, en },
     }
-  },
-})
+  }
+}
+
+/**
+ * The module-system entry.
+ *
+ * 0.3.0-rc.4's loader constructs this (`new entry.factory(...)`) and calls
+ * `factory` to get the module face; 0.2's loader queued a
+ * `window.__ModuleLoader__.load({ id, factory })` call instead. Registering the
+ * same record here means either runtime finds the bundle.
+ * @param options - the loader's own fields; none are read.
+ */
+function SessionMenuPlusClient(options) {
+  void options
+  if (typeof window !== 'undefined' && window.__ModuleLoader__?.load !== undefined) {
+    window.__ModuleLoader__.load({ id: SESSION_MENU_PLUS_CLIENT.id, factory: SESSION_MENU_PLUS_CLIENT.factory })
+  }
+  return SESSION_MENU_PLUS_CLIENT
+}
