@@ -62,8 +62,9 @@ async function mount(options = {}) {
   vm.runInContext(source, context)
 
   const load = specifier => (specifier === 'react' ? React : new Proxy({}, { get: (_target, name) => String(name) }))
-  // 0.3's loader constructs the bundle's entry (`new entry.factory(...)`).
-  const entry = new context.SessionMenuPlusClient({})
+  // The bundle hands its record over through the collector at execute time,
+  // exactly as the shipped bundles do.
+  const entry = context.__loaded
   assert.equal(entry.id, 'dsh-session-menu-plus')
   const module = entry.factory(load)
   assert.equal(typeof module.apply, 'function')

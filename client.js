@@ -15,9 +15,10 @@
  * @module dsh-session-menu-plus
  */
 
-/** The module face this bundle registers: the Client half's `inject`, `apply`, and test seam. */
-const SESSION_MENU_PLUS_CLIENT = {
+window.__ModuleLoader__.load({
   id: 'dsh-session-menu-plus',
+  /** The face `create()` hands back, filled by the first `factory()` call. */
+  face: undefined,
   factory(require) {
     const React = require('react')
     const {
@@ -1324,7 +1325,7 @@ const SESSION_MENU_PLUS_CLIENT = {
       })
     }
 
-    return {
+    const face = {
       inject,
       apply,
       // Test seam for the inlined file menu: the browser check drives the
@@ -1332,22 +1333,16 @@ const SESSION_MENU_PLUS_CLIENT = {
       // Loader reads `inject` and `apply` and ignores this key.
       fileMenu: { registerFileMenu, zh, en },
     }
-  }
-}
-
-/**
- * The module-system entry.
- *
- * 0.3.0-rc.4's loader constructs this (`new entry.factory(...)`) and calls
- * `factory` to get the module face; 0.2's loader queued a
- * `window.__ModuleLoader__.load({ id, factory })` call instead. Registering the
- * same record here means either runtime finds the bundle.
- * @param options - the loader's own fields; none are read.
- */
-function SessionMenuPlusClient(options) {
-  void options
-  if (typeof window !== 'undefined' && window.__ModuleLoader__?.load !== undefined) {
-    window.__ModuleLoader__.load({ id: SESSION_MENU_PLUS_CLIENT.id, factory: SESSION_MENU_PLUS_CLIENT.factory })
-  }
-  return SESSION_MENU_PLUS_CLIENT
-}
+    this.face = face
+    return face
+  },
+  /**
+   * 0.3's modular context constructs each module and calls this with
+   * `{ options }`; 0.2 read `inject`/`apply` off the recorded object. Both find
+   * the same face, so one record serves either loader.
+   * @returns the module face.
+   */
+  create() {
+    return this.face
+  },
+})
