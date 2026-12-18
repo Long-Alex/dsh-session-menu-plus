@@ -19,12 +19,6 @@ import { registerFsRoutes } from './fs-ops.js'
 /** Route the Client's confirmation calls. */
 const DELETE_ROUTE = '/session-menu-plus/delete'
 
-/** Route the Client's workspace picker calls. */
-const MOVE_ROUTE = '/session-menu-plus/move'
-
-/** A workspace identity from the registry; anything else never reaches it. */
-const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 /** A stored Session identity; anything else never reaches the host services. */
 const SESSION_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -192,70 +186,6 @@ async function readLog(ctx, sessionId) {
 }
 
 /**
- * Re-file one Session under another workspace.
- *
- * The registry is the only writer of workspace membership, so the move is its
- * own `detachSession` + `attachSession` pair, refused before any write when
- * either side does not hold, and refused outright for a Session with running
- * work — the catalog would otherwise re-index a Session whose cwd disagrees
- * with the workspace it just joined.
- *
- * Membership is what the sidebar groups by; a Session keeps its stored `cwd`,
- * so its files and tools still work in the directory it was started in.
- * @param ctx - Host context.
- * @param sessionId - stored Session identity.
- * @param targetId - the workspace the picker chose.
- * @returns the outcome the Client turns into a notice.
- */
-async function moveSession(ctx, sessionId, targetId) {
-  if (typeof targetId !== 'string' || WORKSPACE_ID.test(targetId) === false) return { ok: false, code: 'invalid' }
-  const registry = service(ctx, 'workspaceRegistry')
-  if (registry === undefined) return { ok: false, code: 'unsupported' }
-
-  if (service(ctx, 'agents')?.get?.(sessionId)?.status === 'running') return { ok: false, code: 'running' }
-
-  let workspaces
-  try {
-    workspaces = registry.list()
-  } catch {
-    return { ok: false, code: 'failed' }
-  }
-  const source = workspaces.find((workspace) => workspace.sessionIds?.includes(sessionId) === true)
-  const target = workspaces.find((workspace) => workspace.id === targetId)
-  if (target === undefined) return { ok: false, code: 'missing' }
-  if (source === undefined) return { ok: false, code: 'unattached' }
-  if (source.id === target.id) return { ok: false, code: 'same' }
-  if (target.status !== undefined) {
-    let state
-    try {
-      state = await target.status()
-    } catch {
-      state = undefined
-    }
-    if (state === 'missing-dir') return { ok: false, code: 'target-missing' }
-  }
-
-  try {
-    await source.detachSession(sessionId)
-    await target.attachSession(sessionId)
-  } catch (error) {
-    ctx.logger?.warn?.(`session-menu-plus: cannot move "${sessionId}": ${String(error)}`)
-    // Put the row back where the reader left it when the attach side failed.
-    try {
-      // The registry's in-memory list is not the authority here: a detach that
-      // threw leaves it stale either way, so the restore always runs.
-      await source.attachSession(sessionId)
-    } catch {
-      // A refused restore still leaves the registry consistent: the row is detached, not duplicated.
-    }
-    return { ok: false, code: 'failed' }
-  }
-
-  const title = typeof target.title === 'string' && target.title.length > 0 ? target.title : target.path
-  return { ok: true, title }
-}
-
-/**
  * Delete one Session and everything the Host keeps about it.
  * @param ctx - Host context.
  * @param sessionId - stored Session identity.
@@ -363,7 +293,6 @@ export function apply(ctx) {
 
   ctx.inject(['webServer', 'connection'], (hostCtx) => {
     mount(hostCtx, DELETE_ROUTE, (host, sessionId) => deleteSession(host, sessionId))
-    mount(hostCtx, MOVE_ROUTE, (host, sessionId, body) => moveSession(host, sessionId, body?.workspaceId))
     registerFsRoutes(hostCtx, { readHeader, readLog })
   })
 }

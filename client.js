@@ -20,7 +20,9 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const {
-      Button, IconFolderOpenOutlineRegular, IconTrashOutlineRegular, MenuItemButton, Modal, Toast,
+      Button, IconCheckCircleFillRegular, IconCheckCircleOutlineRegular, IconCopyOutlineRegular,
+      IconDownloadOutlineRegular, IconFolderOpenOutlineRegular, IconTrashOutlineRegular,
+      MenuItemButton, Modal, Toast,
     } = require('@deepseek-ai/dsh-client-ui-primitives')
 
     /** Dictionary namespace owned by this plugin. */
@@ -28,6 +30,15 @@ window.__ModuleLoader__.load({
 
     /** Simplified Chinese dictionary. */
     const zh = {
+      'menu.markRead': '标记为已读',
+      'menu.markUnread': '标记为未读',
+      'menu.copyMarkdown': '复制为 Markdown',
+      'menu.downloadSession': '下载会话日志',
+      'toast.copyPending': '正在准备 Markdown…',
+      'toast.copied': '已复制为 Markdown',
+      'toast.copyFailed': '复制失败，请检查剪贴板权限',
+      'toast.downloadStarted': '已开始下载会话日志',
+      'toast.downloadFailed': '下载失败，请稍后重试',
       'menu.deleteSession': '删除会话',
       'menu.moveSession': '移到其它工作区…',
       'move.dialog.title': '移到其它工作区',
@@ -98,6 +109,15 @@ window.__ModuleLoader__.load({
 
     /** English dictionary. */
     const en = {
+      'menu.markRead': 'Mark as read',
+      'menu.markUnread': 'Mark as unread',
+      'menu.copyMarkdown': 'Copy as Markdown',
+      'menu.downloadSession': 'Download session log',
+      'toast.copyPending': 'Preparing Markdown…',
+      'toast.copied': 'Copied as Markdown',
+      'toast.copyFailed': 'Could not copy. Check the clipboard permission',
+      'toast.downloadStarted': 'Session log download started',
+      'toast.downloadFailed': 'Could not download the session log. Try again',
       'menu.deleteSession': 'Delete session',
       'menu.moveSession': 'Move to another workspace…',
       'move.dialog.title': 'Move to another workspace',
@@ -806,39 +826,73 @@ window.__ModuleLoader__.load({
       return () => { listeners.delete(listener) }
     }
 
-    /** Subscribe one overlay entry to the workspace list's own updates. */
-    function subscribeWorkspaces(listener) {
-      const store = ctx.get('workspaces')?.list
-      if (store === undefined) return () => {}
-      return store.subscribe(listener)
-    }
-
-    /** The workspace that currently owns one Session, when the registry still lists it. */
-    function ownerWorkspace(snapshot, sessionId) {
-      if (snapshot === undefined) return undefined
-      return snapshot.items.find(row => row.sessionIds?.includes(sessionId) === true)?.workspaceId
-    }
-
-    /**
-     * Ask the Host to re-file one Session under another workspace.
-     * @param sessionId - stored Session identity.
-     * @param workspaceId - the workspace the picker chose.
-     * @returns the Host outcome, or a failed one when the route did not answer.
-     */
-    async function requestMove(sessionId, workspaceId) {
+    /** The workspace currently listing one Session, straight from the registry. */
+    function ownerWorkspace(sessionId) {
+      const registry = ctx.get('workspaceRegistry')
+      if (registry === undefined) return undefined
       try {
-        const response = await fetch('/session-menu-plus/move', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId, workspaceId }),
-        })
-        return await response.json()
+        return registry.list().find(row => row.sessionIds?.includes(sessionId) === true)
       } catch {
-        return { ok: false, code: 'failed' }
+        return undefined
       }
     }
 
-    const usePending = () => React.useSyncExternalStore(subscribe, () => pending)
+    /** Every workspace the picker may offer, the owner excluded. */
+    function otherWorkspaces(sessionId) {
+      const registry = ctx.get('workspaceRegistry')
+      if (registry === undefined) return []
+      let rows
+      try {
+        rows = registry.list()
+      } catch {
+        return []
+      }
+      const owner = ownerWorkspace(sessionId)
+      return rows
+        .filter(row => row.id !== owner?.id)
+        .map(row => ({
+          id: row.id,
+          title: typeof row.title === 'string' && row.title.length > 0 ? row.title : row.path,
+        }))
+    }
+
+    /**
+     * Re-file one Session through the registry's own detach/attach pair — the
+     * same two calls the shipped chat import uses — and answer the outcome the
+     * dialog reports. A running Session is refused before any write, and a
+     * refused attach puts the row back where it was.
+     * @param sessionId - stored Session identity.
+     * @param workspaceId - the workspace the picker chose.
+     * @returns `{ ok, title }` or `{ ok: false, code }`.
+     */
+    async function requestMove(sessionId, workspaceId) {
+      const registry = ctx.get('workspaceRegistry')
+      if (registry === undefined) return { ok: false, code: 'unsupported' }
+      if (ctx.get('agents')?.get?.(sessionId)?.status === 'running') return { ok: false, code: 'running' }
+      const owner = ownerWorkspace(sessionId)
+      if (owner === undefined) return { ok: false, code: 'unattached' }
+      let target
+      try {
+        target = registry.list().find(row => row.id === workspaceId)
+      } catch {
+        return { ok: false, code: 'failed' }
+      }
+      if (target === undefined) return { ok: false, code: 'missing' }
+      if (target.id === owner.id) return { ok: false, code: 'same' }
+      try {
+        await owner.detachSession(sessionId)
+        await target.attachSession(sessionId)
+      } catch {
+        try {
+          await owner.attachSession(sessionId)
+        } catch {
+          // A refused restore leaves the row detached rather than duplicated.
+        }
+        return { ok: false, code: 'failed' }
+      }
+      return { ok: true, title: typeof target.title === 'string' && target.title.length > 0 ? target.title : target.path }
+    }
+
     const useMoving = () => React.useSyncExternalStore(subscribe, () => moving)
     const useNotice = () => React.useSyncExternalStore(subscribe, () => notice)
 
@@ -864,6 +918,142 @@ window.__ModuleLoader__.load({
       } catch {
         return { ok: false, code: 'failed' }
       }
+    }
+
+    /** 0.3's own read-state command; the row is only offered while a Host answers it. */
+    const TOGGLE_READ_COMMAND = 'session.toggleRead'
+
+    /** 0.3's own Markdown copy route on `sessionHeader`; read here, copied below. */
+    const MARKDOWN_ROUTE = '/api/session.markdown'
+
+    /** 0.3's own Session ZIP export; HEAD starts, and the browser then downloads it. */
+    const LOG_EXPORT_ROUTE = '/api/session.export'
+
+    /** Current read state of one Session, from the platform's own `completionUnread`. */
+    function useUnreadState(sessionId) {
+      const status = ctx.get('uiSession')?.sessionStatus
+      return React.useSyncExternalStore(
+        (listener) => (status === undefined ? () => {} : status.subscribe(listener)),
+        () => status?.getSnapshot?.().get(sessionId)?.completionUnread === true,
+      )
+    }
+
+    /** Whether the Host answers the built-in read-state command at all. */
+    function readingReady() {
+      const status = ctx.get('uiSession')?.sessionStatus
+      return status?.readingReady?.getSnapshot?.() !== false
+    }
+
+    /**
+     * Menu row (order 240): flips the platform's own read state through its own
+     * `session.toggleRead` command, so the row and the status chip agree.
+     * @param props - slot owner props.
+     */
+    function ReadStateMenuItem({ sessionId, useMenuOpenState, t }) {
+      const [, setMenuOpen] = useMenuOpenState()
+      const unread = useUnreadState(sessionId)
+      // Without the platform's status service there is no state to read or flag.
+      if (ctx.get('uiSession')?.sessionStatus === undefined) return null
+      if (readingReady() === false) return null
+      return React.createElement(MenuItemButton, {
+        icon: React.createElement(
+          unread ? IconCheckCircleOutlineRegular : IconCheckCircleFillRegular,
+          { size: 14 },
+        ),
+        onSelect: () => {
+          setMenuOpen(false)
+          try {
+            ctx.get('commands')?.run?.(TOGGLE_READ_COMMAND, undefined, { sessionId })
+          } catch {
+            // A Client without the command runner leaves the state as it is.
+          }
+        },
+      }, t(unread ? 'menu.markRead' : 'menu.markUnread'))
+    }
+
+    /**
+     * Menu row (order 450): copies this Session as Markdown through the
+     * platform's own export route — the same bytes its header menu copies.
+     * @param props - slot owner props.
+     */
+    function CopyMarkdownMenuItem({ sessionId, useMenuOpenState, t }) {
+      const [, setMenuOpen] = useMenuOpenState()
+      return React.createElement(MenuItemButton, {
+        icon: React.createElement(IconCopyOutlineRegular, { size: 14 }),
+        onSelect: () => {
+          setMenuOpen(false)
+          void copyMarkdown(sessionId, t)
+        },
+      }, t('menu.copyMarkdown'))
+    }
+
+    /**
+     * Fetch the platform's Markdown for one Session and put it on the clipboard.
+     * @param sessionId - Session to copy.
+     * @param t - localized lookup.
+     */
+    async function copyMarkdown(sessionId, t) {
+      notify(t('toast.copyPending'), true)
+      let text
+      try {
+        const response = await fetch(`${MARKDOWN_ROUTE}?${new URLSearchParams({ sessionId })}`)
+        if (response.ok === false) {
+          notify(t('toast.copyFailed'), false)
+          return
+        }
+        text = await response.text()
+      } catch {
+        notify(t('toast.copyFailed'), false)
+        return
+      }
+      try {
+        await navigator.clipboard.writeText(text)
+        notify(t('toast.copied'), true)
+      } catch {
+        notify(t('toast.copyFailed'), false)
+      }
+    }
+
+    /**
+     * Menu row (order 455): asks the Host for the Session log ZIP the platform
+     * already assembles, then lets the browser download it.
+     * @param props - slot owner props.
+     */
+    function DownloadSessionMenuItem({ sessionId, useMenuOpenState, t }) {
+      const [, setMenuOpen] = useMenuOpenState()
+      return React.createElement(MenuItemButton, {
+        icon: React.createElement(IconDownloadOutlineRegular, { size: 14 }),
+        onSelect: () => {
+          setMenuOpen(false)
+          void downloadSession(sessionId, t)
+        },
+      }, t('menu.downloadSession'))
+    }
+
+    /**
+     * HEAD the platform's export route, then hand the URL to the browser.
+     * @param sessionId - Session to export.
+     * @param t - localized lookup.
+     */
+    async function downloadSession(sessionId, t) {
+      const query = new URLSearchParams({ sessionId, includeDescendants: 'true' })
+      const route = `${LOG_EXPORT_ROUTE}?${query.toString()}`
+      try {
+        const response = await fetch(route, { method: 'HEAD' })
+        if (response.ok === false) {
+          notify(t('toast.downloadFailed'), false)
+          return
+        }
+      } catch {
+        notify(t('toast.downloadFailed'), false)
+        return
+      }
+      const anchor = window.document.createElement('a')
+      anchor.href = route
+      anchor.download = `dsh-session-${sessionId}.zip`
+      anchor.rel = 'noopener'
+      anchor.click()
+      notify(t('toast.downloadStarted'), true)
     }
 
     /**
@@ -894,12 +1084,8 @@ window.__ModuleLoader__.load({
      * @param props - the target Session and the namespace-bound lookup.
      */
     function MoveSessionForm({ target, t }) {
-      const workspaces = React.useSyncExternalStore(
-        subscribeWorkspaces,
-        () => ctx.get('workspaces')?.list.getSnapshot(),
-      )
-      const others = (workspaces?.items ?? []).filter(row => row.workspaceId !== ownerWorkspace(workspaces, target.sessionId))
-      const [chosen, setChosen] = React.useState(others[0]?.workspaceId ?? '')
+      const others = otherWorkspaces(target.sessionId)
+      const [chosen, setChosen] = React.useState(others[0]?.id ?? '')
       const [moving, setMoving] = React.useState(false)
       const close = () => {
         if (moving) return
@@ -947,8 +1133,8 @@ window.__ModuleLoader__.load({
             disabled: moving,
             onChange: event => setChosen(event.target.value),
           }, others.map(row => React.createElement('option', {
-            key: row.workspaceId,
-            value: row.workspaceId,
+            key: row.id,
+            value: row.id,
           }, row.title ?? t('move.dialog.untitled'))))),
       moving === false
         ? null
@@ -1038,10 +1224,21 @@ window.__ModuleLoader__.load({
       })
     }
 
-    const inject = ['slots', 'locale', 'sessions', 'workspaces']
+    /** The Client context `apply` received; the Session rows read their services through it. */
+    let ctx
+
+    const inject = [
+      'slots', 'locale', 'sessions', 'workspaces',
+      // The Host services the move needs: the registry owns membership, the
+      // agents service owns the running check. A file tree row cannot be moved.
+      'workspaceRegistry', 'agents',
+      // The rows that reuse 0.3's own capability instead of re-implementing it.
+      'commands', 'uiSession',
+    ]
 
     /** @param ctx - Client context owning slots, locale, and the browser document. */
-    function apply(ctx) {
+    function apply(clientContext) {
+      ctx = clientContext
       ctx.effect(() => {
         const disposeZh = ctx.locale.register(NS, 'zh', zh)
         const disposeEn = ctx.locale.register(NS, 'en', en)
@@ -1082,6 +1279,27 @@ window.__ModuleLoader__.load({
         ctx.slots.register({ name: 'shell.overlay', id: 'session-menu-plus-move', order: 105, locale: NS }, MoveSessionDialog),
         ctx.slots.register({ name: 'shell.overlay', id: 'session-menu-plus-notice', order: 110 }, SessionMenuNotice),
       ])
+
+      ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+        name: 'sidebar.workspaces.session.menu.item',
+        id: 'session-menu-plus.read',
+        order: 240,
+        locale: NS,
+      }, ReadStateMenuItem))
+
+      ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+        name: 'sidebar.workspaces.session.menu.item',
+        id: 'session-menu-plus.copyMarkdown',
+        order: 450,
+        locale: NS,
+      }, CopyMarkdownMenuItem))
+
+      ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+        name: 'sidebar.workspaces.session.menu.item',
+        id: 'session-menu-plus.download',
+        order: 455,
+        locale: NS,
+      }, DownloadSessionMenuItem))
 
       ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
         name: 'sidebar.workspaces.session.menu.item',

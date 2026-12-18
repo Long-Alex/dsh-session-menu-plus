@@ -2,8 +2,7 @@
  * Host-half checks for the Client's two Session routes: deletion answers only the
  * Client's own confirmation call and removes exactly the stored Session it was
  * given, even when this process also holds that Session live; a move re-files
- * that Session through the registry's own detach/attach pair and puts the row
- * back when the target refuses it.
+ * deletion then detaches it from the workspace registry.
  */
 
 import assert from 'node:assert/strict'
@@ -14,8 +13,6 @@ import { test } from 'node:test'
 
 const SESSION = 'session-11111111-2222-3333-4444-555555555555'
 const LIVE = 'session-99999999-8888-7777-6666-555555555555'
-const SOURCE = '11111111-2222-3333-4444-555555555555'
-const TARGET = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 
 /**
  * Boot the Host half against a throwaway home with the Host services it borrows.
@@ -37,7 +34,6 @@ async function mount(options = {}) {
   const emitted = []
   const detached = []
   const archived = []
-  const calls = []
   const ctx = {
     head: {},
     webServer: { register: (route) => { routes.push(route); return () => {} } },
@@ -65,28 +61,11 @@ async function mount(options = {}) {
     },
     sessionProjectionCache: { delete: async (id) => { await rm(join(cache, `${id}.json`), { force: true }) } },
     workspaceRegistry: {
-      list: () => [
-        {
-          id: SOURCE,
-          title: 'First',
-          sessionIds: [SESSION],
-          detachSession: async (id) => {
-            detached.push(id)
-            calls.push(`detach:${id}`)
-          },
-          attachSession: async (id) => { calls.push(`attach:${SOURCE}:${id}`) },
-        },
-        {
-          id: TARGET,
-          title: 'Second',
-          sessionIds: [],
-          detachSession: async (id) => { detached.push(id) },
-          attachSession: async (id) => {
-            calls.push(`attach:${TARGET}:${id}`)
-            if (options.attachFails === true) throw new Error('refused')
-          },
-        },
-      ],
+      list: () => [{
+        id: '11111111-2222-3333-4444-555555555555',
+        sessionIds: [SESSION],
+        detachSession: async (id) => { detached.push(id) },
+      }],
       unarchiveSession: async (id) => { archived.push(id) },
     },
     emit: (event, id) => { emitted.push(`${event}:${id}`) },
@@ -98,7 +77,7 @@ async function mount(options = {}) {
   }
   apply(ctx)
   return {
-    route: routes[0], moveRoute: routes[1], emitted, home, stored, cache, detached, archived, calls,
+    route: routes[0], emitted, home, stored, cache, detached, archived,
   }
 }
 
@@ -187,45 +166,4 @@ test('refuses a Session identity that is not one', async () => {
   assert.deepEqual(await call(route, JSON.stringify({ sessionId: '../../etc' })), {
     status: 400, value: { ok: false, code: 'invalid' },
   })
-})
-
-test('moves one Session from its workspace into the chosen one', async () => {
-  const { moveRoute, calls } = await mount()
-  const target = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-  assert.deepEqual(await call(moveRoute, JSON.stringify({ sessionId: SESSION, workspaceId: target })), {
-    status: 200, value: { ok: true, title: 'Second' },
-  })
-  assert.deepEqual(calls, [`detach:${SESSION}`, `attach:${target}:${SESSION}`])
-})
-
-test('refuses a move to a workspace that is not there, or to its own', async () => {
-  const { moveRoute, calls } = await mount()
-  assert.deepEqual(await call(moveRoute, JSON.stringify({ sessionId: SESSION, workspaceId: 'ffffffff-ffff-ffff-ffff-ffffffffffff' })), {
-    status: 200, value: { ok: false, code: 'missing' },
-  })
-  assert.deepEqual(await call(moveRoute, JSON.stringify({ sessionId: SESSION, workspaceId: '11111111-2222-3333-4444-555555555555' })), {
-    status: 200, value: { ok: false, code: 'same' },
-  })
-  assert.deepEqual(calls, [])
-})
-
-test('refuses a move for a running Session, and a workspace id that is not one', async () => {
-  const { moveRoute, calls } = await mount({ running: true })
-  const target = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-  assert.deepEqual(await call(moveRoute, JSON.stringify({ sessionId: SESSION, workspaceId: target })), {
-    status: 200, value: { ok: false, code: 'running' },
-  })
-  assert.deepEqual(await call(moveRoute, JSON.stringify({ sessionId: SESSION, workspaceId: '../../etc' })), {
-    status: 200, value: { ok: false, code: 'invalid' },
-  })
-  assert.deepEqual(calls, [])
-})
-
-test('puts the row back when the target workspace refuses the attach', async () => {
-  const { moveRoute, calls } = await mount({ attachFails: true })
-  const target = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-  assert.deepEqual(await call(moveRoute, JSON.stringify({ sessionId: SESSION, workspaceId: target })), {
-    status: 200, value: { ok: false, code: 'failed' },
-  })
-  assert.deepEqual(calls, [`detach:${SESSION}`, `attach:${target}:${SESSION}`, `attach:11111111-2222-3333-4444-555555555555:${SESSION}`])
 })

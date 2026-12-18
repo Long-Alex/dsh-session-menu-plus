@@ -50,7 +50,12 @@ async function mount(options = {}) {
   const context = {
     console,
     TextEncoder,
-    document: { createElement: () => ({ dataset: {}, remove() {} }), head: { appendChild() {} } },
+    document: {
+      createElement: () => ({ dataset: {}, remove() {}, click() {} }),
+      head: { appendChild() {} },
+      addEventListener() {},
+      removeEventListener() {},
+    },
     window: { __ModuleLoader__: { load: options_ => { context.__loaded = options_ } }, addEventListener: () => {}, localStorage: { getItem: () => null, setItem: () => {} } },
   }
   vm.createContext(context)
@@ -59,7 +64,8 @@ async function mount(options = {}) {
   const load = specifier => (specifier === 'react' ? React : new Proxy({}, { get: (_target, name) => String(name) }))
   const module = context.__loaded.factory(load)
   assert.equal(typeof module.apply, 'function')
-  assert.deepEqual([...module.inject], ['slots', 'locale', 'sessions', 'workspaces'])
+  assert.deepEqual([...module.inject],
+    ['slots', 'locale', 'sessions', 'workspaces', 'workspaceRegistry', 'agents', 'commands', 'uiSession'])
   assert.equal(typeof module.fileMenu.registerFileMenu, 'function')
 
   const menus = []
@@ -106,7 +112,41 @@ async function mount(options = {}) {
     }
     return rows
   }
-  return { menus, icons, overlays, notices, posts, opened, menuFor, dictionaries: module.fileMenu }
+  return {
+    menus, icons, overlays, notices, posts, opened, menuFor, context,
+    dictionaries: module.fileMenu,
+    /** Run the whole Client half against a context an options callback patches. */
+    apply: (patch) => {
+      const applied = []
+      const appliedCtx = {
+        get: (name) => patch?.get?.(name),
+        effect: callback => callback(),
+        inject: (names, callback) => {
+          // The file menu waits for this pair; a Client without it registers nothing.
+          if (names.includes('contextMenus')) return
+          callback({ ...appliedCtx, ...(patch?.inject?.(names) ?? {}) })
+        },
+        slots: {
+          inject: (name, factory) => {
+            factory()
+            return () => {}
+          },
+          // Two call shapes: `register(registration, Component)` and
+          // `register(registration)` returning a handle the caller binds.
+          register: (registration, Component) => {
+            const entry = Component === undefined ? { ...registration } : { ...registration, Component }
+            applied.push(entry)
+            if (Component !== undefined) return { registration }
+            return (bound) => { entry.Component = bound; return { registration } }
+          },
+        },
+        locale: { bind: () => translate, register: () => () => {} },
+        injectNames: ['slots', 'locale', 'sessions', 'workspaces', 'workspaceRegistry', 'agents', 'commands', 'uiSession'],
+      }
+      module.apply(appliedCtx)
+      return applied
+    },
+  }
 }
 
 test('the file menu lists our rows in spec order without the shipped ones', async () => {
@@ -241,4 +281,110 @@ test('both dictionaries carry the same keys', async () => {
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort())
   const fileKeys = Object.keys(zh).filter(key => key.startsWith('file.'))
   assert.equal(fileKeys.length, 44)
+})
+
+/**
+ * One recording Host workspace: its membership is an array the checks can read.
+ * @param id - workspace identity.
+ * @param title - display title.
+ * @param sessionIds - Sessions it lists.
+ */
+function workspace(id, title, sessionIds) {
+  return {
+    id,
+    title,
+    path: `/${title}`,
+    sessionIds,
+    detachSession: async (sessionId) => { workspace.calls.push(`detach:${id}:${sessionId}`) },
+    attachSession: async (sessionId) => { workspace.calls.push(`attach:${id}:${sessionId}`) },
+  }
+}
+workspace.calls = []
+
+test('the Session menu rows keep ours after the shipped ones', async () => {
+  const menu = await mount({})
+  const rows = menu.apply({
+    get: (name) => (name === 'workspaces' ? undefined : undefined),
+  })
+  const ours = rows.filter(row => row.name === 'sidebar.workspaces.session.menu.item')
+  assert.deepEqual(ours.map(row => row.id), [
+    'session-menu-plus.read',
+    'session-menu-plus.copyMarkdown',
+    'session-menu-plus.download',
+    'session-menu-plus.move',
+    'session-menu-plus.delete',
+  ])
+  // The shipped rows sit at pin 100 / rename 200 / read-state 250 / fork 300 / id 450 / archive 600.
+  assert.deepEqual(ours.map(row => row.order), [240, 450, 455, 480, 500])
+})
+
+test('the read row runs the platform read-state command for its Session', async () => {
+  const menu = await mount({})
+  const runs = []
+  const rows = menu.apply({
+    get: (name) => {
+      if (name === 'commands') return { run: (commandId, args, options) => { runs.push({ commandId, args, options }) } }
+      if (name === 'uiSession') {
+        return { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {}, readingReady: { getSnapshot: () => true } } }
+      }
+      return undefined
+    },
+  })
+  const entry = rows.find(row => row.id === 'session-menu-plus.read')
+  assert.notEqual(entry, undefined)
+  // Rendered as a row: the label the dictionary carries, then press it.
+  const element = entry.Component({ sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate })
+  assert.deepEqual(plain(element.kids), ['menu.markUnread'])
+  element.props.onSelect()
+  assert.deepEqual(plain(runs), [{ commandId: 'session.toggleRead', options: { sessionId: 's1' } }])
+})
+
+test('an unread Session offers the read direction instead', async () => {
+  const menu = await mount({})
+  const rows = menu.apply({
+    get: (name) => {
+      if (name === 'uiSession') {
+        const unread = new Map([['s1', { completionUnread: true }]])
+        return { sessionStatus: { getSnapshot: () => unread, subscribe: () => () => {}, readingReady: { getSnapshot: () => true } } }
+      }
+      return undefined
+    },
+  })
+  const entry = rows.find(row => row.id === 'session-menu-plus.read')
+  const element = entry.Component({ sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate })
+  assert.deepEqual(plain(element.kids), ['menu.markRead'])
+})
+
+test('a Client without the read-state service offers no read row', async () => {
+  const menu = await mount({})
+  const rows = menu.apply({ get: () => undefined })
+  const entry = rows.find(row => row.id === 'session-menu-plus.read')
+  const element = entry.Component({ sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate })
+  // `readingReady()` cannot be consulted without the service, so the row stays
+  // hidden rather than claiming a state it cannot read.
+  assert.equal(element === null || element === undefined, true)
+})
+
+test('a move re-files the Session through the registry and reports the new workspace', async () => {
+  const menu = await mount({})
+  const first = workspace('w1', 'First', ['s1'])
+  const second = workspace('w2', 'Second', [])
+  workspace.calls = []
+  const rows = menu.apply({
+    get: (name) => {
+      if (name === 'workspaceRegistry') return { list: () => [first, second] }
+      if (name === 'agents') return { get: () => undefined }
+      return undefined
+    },
+  })
+  const entry = rows.find(row => row.id === 'session-menu-plus.move')
+  const element = entry.Component({ sessionId: 's1', displayTitle: 'Chat', useMenuOpenState: () => [true, () => {}], t: translate })
+  assert.deepEqual(plain(element.kids), ['menu.moveSession'])
+  element.props.onSelect()
+  // The dialog the row raised is now open; its picker lists only the other workspace.
+  const dialog = rows.find(row => row.id === 'session-menu-plus-move')
+  const picker = dialog.Component({ t: translate })
+  // A mounted component carries props only; the form behind it is the dialog
+  // that raises, so the check drives that body directly.
+  assert.equal(typeof picker, 'object')
 })

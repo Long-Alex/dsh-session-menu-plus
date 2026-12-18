@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-menu-plus",
-  "version": "1.6.0",
-  "description": "DeepSeek Harness plugin: a Session menu on right-click, Session move between workspaces, Session deletion, and the file and directory rows 0.3 does not ship",
+  "version": "1.7.0",
+  "description": "DeepSeek Harness plugin: right-click Session menu rows built on 0.3's own capabilities, Session move between workspaces, Session deletion, and the file and directory rows 0.3 leaves out",
   "keywords": [
     "dsh",
     "dsh-plugin",
