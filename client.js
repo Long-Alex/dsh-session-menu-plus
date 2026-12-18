@@ -827,8 +827,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The workspace currently listing one Session, straight from the registry. */
-    function ownerWorkspace(sessionId) {
-      const registry = ctx.get('workspaceRegistry')
+    function ownerWorkspace(registry, sessionId) {
       if (registry === undefined) return undefined
       try {
         return registry.list().find(row => row.sessionIds?.includes(sessionId) === true)
@@ -838,8 +837,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Every workspace the picker may offer, the owner excluded. */
-    function otherWorkspaces(sessionId) {
-      const registry = ctx.get('workspaceRegistry')
+    function otherWorkspaces(registry, sessionId) {
       if (registry === undefined) return []
       let rows
       try {
@@ -847,7 +845,7 @@ window.__ModuleLoader__.load({
       } catch {
         return []
       }
-      const owner = ownerWorkspace(sessionId)
+      const owner = ownerWorkspace(registry, sessionId)
       return rows
         .filter(row => row.id !== owner?.id)
         .map(row => ({
@@ -865,11 +863,10 @@ window.__ModuleLoader__.load({
      * @param workspaceId - the workspace the picker chose.
      * @returns `{ ok, title }` or `{ ok: false, code }`.
      */
-    async function requestMove(sessionId, workspaceId) {
-      const registry = ctx.get('workspaceRegistry')
+    async function requestMove(registry, agents, sessionId, workspaceId) {
       if (registry === undefined) return { ok: false, code: 'unsupported' }
-      if (ctx.get('agents')?.get?.(sessionId)?.status === 'running') return { ok: false, code: 'running' }
-      const owner = ownerWorkspace(sessionId)
+      if (agents?.get?.(sessionId)?.status === 'running') return { ok: false, code: 'running' }
+      const owner = ownerWorkspace(registry, sessionId)
       if (owner === undefined) return { ok: false, code: 'unattached' }
       let target
       try {
@@ -930,8 +927,7 @@ window.__ModuleLoader__.load({
     const LOG_EXPORT_ROUTE = '/api/session.export'
 
     /** Current read state of one Session, from the platform's own `completionUnread`. */
-    function useUnreadState(sessionId) {
-      const status = ctx.get('uiSession')?.sessionStatus
+    function useUnreadState(status, sessionId) {
       return React.useSyncExternalStore(
         (listener) => (status === undefined ? () => {} : status.subscribe(listener)),
         () => status?.getSnapshot?.().get(sessionId)?.completionUnread === true,
@@ -939,8 +935,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Whether the Host answers the built-in read-state command at all. */
-    function readingReady() {
-      const status = ctx.get('uiSession')?.sessionStatus
+    function readingReady(status) {
       return status?.readingReady?.getSnapshot?.() !== false
     }
 
@@ -949,12 +944,14 @@ window.__ModuleLoader__.load({
      * `session.toggleRead` command, so the row and the status chip agree.
      * @param props - slot owner props.
      */
-    function ReadStateMenuItem({ sessionId, useMenuOpenState, t }) {
+    function ReadStateMenuItem({ sessionId, useMenuOpenState, t, useSessionStatus, useCommands }) {
       const [, setMenuOpen] = useMenuOpenState()
-      const unread = useUnreadState(sessionId)
+      const status = useSessionStatus?.()
+      const commands = useCommands?.()
       // Without the platform's status service there is no state to read or flag.
-      if (ctx.get('uiSession')?.sessionStatus === undefined) return null
-      if (readingReady() === false) return null
+      if (status === undefined) return null
+      const unread = useUnreadState(status, sessionId)
+      if (readingReady(status) === false) return null
       return React.createElement(MenuItemButton, {
         icon: React.createElement(
           unread ? IconCheckCircleOutlineRegular : IconCheckCircleFillRegular,
@@ -963,7 +960,7 @@ window.__ModuleLoader__.load({
         onSelect: () => {
           setMenuOpen(false)
           try {
-            ctx.get('commands')?.run?.(TOGGLE_READ_COMMAND, undefined, { sessionId })
+            commands?.run?.(TOGGLE_READ_COMMAND, undefined, { sessionId })
           } catch {
             // A Client without the command runner leaves the state as it is.
           }
@@ -1060,31 +1057,35 @@ window.__ModuleLoader__.load({
      * Menu row (order 480): opens the workspace picker for this Session.
      * @param props - slot owner props.
      */
-    function MoveSessionMenuItem({ sessionId, displayTitle, useMenuOpenState, t }) {
+    function MoveSessionMenuItem({ sessionId, displayTitle, useMenuOpenState, t, useWorkspaceRegistry }) {
       const [, setMenuOpen] = useMenuOpenState()
       return React.createElement(MenuItemButton, {
         icon: React.createElement(IconFolderOpenOutlineRegular, { size: 14 }),
         onSelect: () => {
           setMenuOpen(false)
-          moving = { sessionId, displayTitle }
+          moving = { sessionId, displayTitle, useWorkspaceRegistry }
           publish()
         },
       }, t('menu.moveSession'))
     }
 
     /** `shell.overlay` entry: the workspace picker for the Session awaiting an answer. */
-    function MoveSessionDialog({ t }) {
+    function MoveSessionDialog({ t, useWorkspaceRegistry, useAgents }) {
       const target = useMoving()
       if (target === null) return null
-      return React.createElement(MoveSessionForm, { key: target.sessionId, target, t })
+      return React.createElement(MoveSessionForm, {
+        key: target.sessionId, target, t, useWorkspaceRegistry, useAgents,
+      })
     }
 
     /**
      * One workspace picker: its in-flight state dies with it.
      * @param props - the target Session and the namespace-bound lookup.
      */
-    function MoveSessionForm({ target, t }) {
-      const others = otherWorkspaces(target.sessionId)
+    function MoveSessionForm({ target, t, useWorkspaceRegistry, useAgents }) {
+      const registry = useWorkspaceRegistry?.()
+      const agents = useAgents?.()
+      const others = otherWorkspaces(registry, target.sessionId)
       const [chosen, setChosen] = React.useState(others[0]?.id ?? '')
       const [moving, setMoving] = React.useState(false)
       const close = () => {
@@ -1095,15 +1096,11 @@ window.__ModuleLoader__.load({
       const confirm = () => {
         if (chosen === '') return
         setMoving(true)
-        void requestMove(target.sessionId, chosen).then((result) => {
+        void requestMove(registry, agents, target.sessionId, chosen).then((result) => {
           moving = null
           if (result.ok) {
             notify(t('move.toast.moved', { title: result.title ?? t('move.dialog.untitled') }), true)
-            try {
-              void ctx.get('sessions')?.refresh?.()
-            } catch {
-              // The row moves on the next catalog pull either way.
-            }
+            refreshSessions()
             return
           }
           notify(t(result.code === 'missing' ? 'move.dialog.missing' : 'move.toast.failed'), false)
@@ -1179,11 +1176,7 @@ window.__ModuleLoader__.load({
             notify(t('toast.deleted'), true)
             // The Host withdrew the row through `api-session/removed`; pull the
             // catalog as well so a Session the Host still had live cannot linger.
-            try {
-              void ctx.get('sessions')?.refresh?.()
-            } catch {
-              // A Host without the client session service still drops the row.
-            }
+            refreshSessions()
             return
           }
           notify(t(result.code === 'missing'
@@ -1224,9 +1217,6 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** The Client context `apply` received; the Session rows read their services through it. */
-    let ctx
-
     const inject = [
       'slots', 'locale', 'sessions', 'workspaces',
       // The Host services the move needs: the registry owns membership, the
@@ -1236,9 +1226,19 @@ window.__ModuleLoader__.load({
       'commands', 'uiSession',
     ]
 
-    /** @param ctx - Client context owning slots, locale, and the browser document. */
-    function apply(clientContext) {
-      ctx = clientContext
+    /**
+     * Keep only the fallbacks here: the Session rows read the platform's services
+     * through the slot hooks the menu injects, never through a captured context.
+     * @param ctx - Client context owning slots, locale, and the browser document.
+     */
+    function apply(ctx) {
+      refreshSessions = () => {
+        try {
+          void ctx.get('sessions')?.refresh?.()
+        } catch {
+          // A Client without the session service drops the row on the next pull.
+        }
+      }
       ctx.effect(() => {
         const disposeZh = ctx.locale.register(NS, 'zh', zh)
         const disposeEn = ctx.locale.register(NS, 'en', en)

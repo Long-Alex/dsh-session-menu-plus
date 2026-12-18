@@ -321,19 +321,14 @@ test('the Session menu rows keep ours after the shipped ones', async () => {
 test('the read row runs the platform read-state command for its Session', async () => {
   const menu = await mount({})
   const runs = []
-  const rows = menu.apply({
-    get: (name) => {
-      if (name === 'commands') return { run: (commandId, args, options) => { runs.push({ commandId, args, options }) } }
-      if (name === 'uiSession') {
-        return { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {}, readingReady: { getSnapshot: () => true } } }
-      }
-      return undefined
-    },
-  })
+  const rows = menu.apply({ get: () => undefined })
   const entry = rows.find(row => row.id === 'session-menu-plus.read')
-  assert.notEqual(entry, undefined)
-  // Rendered as a row: the label the dictionary carries, then press it.
-  const element = entry.Component({ sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate })
+  const commands = { run: (commandId, args, options) => { runs.push({ commandId, args, options }) } }
+  const status = { getSnapshot: () => new Map(), subscribe: () => () => {}, readingReady: { getSnapshot: () => true } }
+  const element = entry.Component({
+    sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate,
+    useSessionStatus: () => status, useCommands: () => commands,
+  })
   assert.deepEqual(plain(element.kids), ['menu.markUnread'])
   element.props.onSelect()
   assert.deepEqual(plain(runs), [{ commandId: 'session.toggleRead', options: { sessionId: 's1' } }])
@@ -341,17 +336,14 @@ test('the read row runs the platform read-state command for its Session', async 
 
 test('an unread Session offers the read direction instead', async () => {
   const menu = await mount({})
-  const rows = menu.apply({
-    get: (name) => {
-      if (name === 'uiSession') {
-        const unread = new Map([['s1', { completionUnread: true }]])
-        return { sessionStatus: { getSnapshot: () => unread, subscribe: () => () => {}, readingReady: { getSnapshot: () => true } } }
-      }
-      return undefined
-    },
-  })
+  const rows = menu.apply({ get: () => undefined })
   const entry = rows.find(row => row.id === 'session-menu-plus.read')
-  const element = entry.Component({ sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate })
+  const unread = new Map([['s1', { completionUnread: true }]])
+  const status = { getSnapshot: () => unread, subscribe: () => () => {}, readingReady: { getSnapshot: () => true } }
+  const element = entry.Component({
+    sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate,
+    useSessionStatus: () => status, useCommands: () => undefined,
+  })
   assert.deepEqual(plain(element.kids), ['menu.markRead'])
 })
 
@@ -359,10 +351,12 @@ test('a Client without the read-state service offers no read row', async () => {
   const menu = await mount({})
   const rows = menu.apply({ get: () => undefined })
   const entry = rows.find(row => row.id === 'session-menu-plus.read')
-  const element = entry.Component({ sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate })
-  // `readingReady()` cannot be consulted without the service, so the row stays
-  // hidden rather than claiming a state it cannot read.
-  assert.equal(element === null || element === undefined, true)
+  const element = entry.Component({
+    sessionId: 's1', useMenuOpenState: () => [true, () => {}], t: translate,
+    useSessionStatus: () => undefined, useCommands: () => undefined,
+  })
+  // Without the platform's status service there is no state to read.
+  assert.equal(element, null)
 })
 
 test('a move re-files the Session through the registry and reports the new workspace', async () => {
@@ -370,20 +364,19 @@ test('a move re-files the Session through the registry and reports the new works
   const first = workspace('w1', 'First', ['s1'])
   const second = workspace('w2', 'Second', [])
   workspace.calls = []
-  const rows = menu.apply({
-    get: (name) => {
-      if (name === 'workspaceRegistry') return { list: () => [first, second] }
-      if (name === 'agents') return { get: () => undefined }
-      return undefined
-    },
-  })
+  const rows = menu.apply({ get: () => undefined })
+  const registry = { list: () => [first, second] }
+  const agents = { get: () => undefined }
   const entry = rows.find(row => row.id === 'session-menu-plus.move')
-  const element = entry.Component({ sessionId: 's1', displayTitle: 'Chat', useMenuOpenState: () => [true, () => {}], t: translate })
+  const element = entry.Component({
+    sessionId: 's1', displayTitle: 'Chat', useMenuOpenState: () => [true, () => {}], t: translate,
+    useWorkspaceRegistry: () => registry, useAgents: () => agents,
+  })
   assert.deepEqual(plain(element.kids), ['menu.moveSession'])
   element.props.onSelect()
   // The dialog the row raised is now open; its picker lists only the other workspace.
   const dialog = rows.find(row => row.id === 'session-menu-plus-move')
-  const picker = dialog.Component({ t: translate })
+  const picker = dialog.Component({ t: translate, useWorkspaceRegistry: () => registry, useAgents: () => agents })
   // A mounted component carries props only; the form behind it is the dialog
   // that raises, so the check drives that body directly.
   assert.equal(typeof picker, 'object')
