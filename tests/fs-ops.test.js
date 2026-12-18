@@ -59,8 +59,7 @@ async function mount(options = {}) {
   const warnings = []
   const header = { id: SESSION, cwd: workspace }
   const ctx = {
-    webServer: { register: (route) => { routes.push(route); return () => {} } },
-    connection: { requestRejection: () => undefined },
+    connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } },
     sessions: { get: (id) => (id === SESSION ? { header } : undefined) },
     sessionPersistence: {
       list: async () => [{ header }],
@@ -89,18 +88,13 @@ async function mount(options = {}) {
  * @returns the recorded status and parsed reply.
  */
 async function call(route, body) {
-  const request = {
+  const request = new Request(`http://host${route.path}`, {
     method: 'POST',
-    async *[Symbol.asyncIterator]() { yield Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)) },
-  }
-  const recorded = { status: 0, payload: '' }
-  const response = {
-    headersSent: false,
-    writeHead(status) { recorded.status = status },
-    end(payload) { recorded.payload = payload ?? '' },
-  }
-  await route.handler(request, response)
-  return { status: recorded.status, value: JSON.parse(recorded.payload) }
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+  const response = await route.fetch(request)
+  return { status: response.status, value: await response.json() }
 }
 
 /**
@@ -334,16 +328,8 @@ test('answers only its own POST with a Session identity it knows', async () => {
   assert.deepEqual(await call(create, {
     sessionId: 'session-00000000-0000-0000-0000-000000000000', path: '', name: 'x',
   }), { status: 200, value: { ok: false, code: 'not-found' } })
-  const get = { ...create, handler: create.handler }
-  const recorded = { status: 0, payload: '' }
-  await get.handler({ method: 'GET', async *[Symbol.asyncIterator]() {} }, {
-    headersSent: false,
-    writeHead(status) { recorded.status = status },
-    end(payload) { recorded.payload = payload ?? '' },
-  })
-  assert.deepEqual({ status: recorded.status, value: JSON.parse(recorded.payload) }, {
-    status: 405, value: { ok: false, code: 'method' },
-  })
+  // 0.3 states the method set on the route, so a GET never reaches the handler.
+  assert.deepEqual([...create.methods], ['POST'])
 })
 
 test('opens the Host terminal at the directory the menu named', async () => {
@@ -354,8 +340,7 @@ test('opens the Host terminal at the directory the menu named', async () => {
   const routes = []
   const launched = []
   const ctx = {
-    webServer: { register: (route) => { routes.push(route); return () => {} } },
-    connection: { requestRejection: () => undefined },
+    connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } },
     get: () => undefined,
     effect: (callback) => { ctx.cleanups.push(callback()) },
     cleanups: [],
@@ -402,8 +387,7 @@ test('reports a Host with no terminal launcher as busy', async () => {
   const home = await mkdtemp(join(tmpdir(), 'session-menu-plus-term-'))
   const routes = []
   const ctx = {
-    webServer: { register: (route) => { routes.push(route); return () => {} } },
-    connection: { requestRejection: () => undefined },
+    connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } },
     get: () => undefined,
     effect: (callback) => { ctx.cleanups.push(callback()) },
     cleanups: [],
@@ -424,8 +408,7 @@ test('reports a Host with no terminal launcher as busy', async () => {
 
 test('fails loud when the wiring forgets the Session header reader', async () => {
   const ctx = {
-    webServer: { register: () => () => {} },
-    connection: { requestRejection: () => undefined },
+    connection: { fetch: { register: () => () => {} } },
     get: () => undefined,
     effect: (callback) => { ctx.cleanups.push(callback()) },
     cleanups: [],

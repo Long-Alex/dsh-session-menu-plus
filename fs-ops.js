@@ -120,30 +120,12 @@ function answer(handle, deps) {
   }
 }
 
-/**
- * Write one JSON reply.
- * @param response - the browser response to complete.
- * @param status - HTTP status code.
- * @param value - JSON-serializable body.
- */
-function respond(response, status, value) {
-  if (response.headersSent === true) {
-    response.end()
-    return
-  }
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
-  response.end(JSON.stringify(value))
-}
-
-/**
- * Read a small request body as UTF-8 text.
- * @param request - the incoming browser request.
- * @returns the decoded body.
- */
-async function readBody(request) {
-  const chunks = []
-  for await (const chunk of request) chunks.push(chunk)
-  return Buffer.concat(chunks).toString('utf8')
+/** One JSON Fetch response; 0.3's route contract answers with a Response. */
+function json(status, value) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+  })
 }
 
 /**
@@ -168,29 +150,24 @@ function service(ctx, name) {
  * @param handle - answers one validated Session identity and its whole body.
  */
 function mount(hostCtx, path, handle) {
-  hostCtx.effect(() => hostCtx.webServer.register({
-    kind: 'exact',
+  // 0.3's plugin route contract: `connection.fetch` receives a Fetch Request and
+  // answers with a Response. A node-style `webServer.register` handler never sees
+  // a browser POST, which is what left every file-menu call with an empty body.
+  hostCtx.effect(() => hostCtx.connection.fetch.register({
     path,
-    handler: async (request, response) => {
-      if (hostCtx.connection.requestRejection(request) !== undefined) {
-        respond(response, 403, { ok: false, code: 'forbidden' })
-        return
-      }
-      if (request.method !== 'POST') {
-        respond(response, 405, { ok: false, code: 'method' })
-        return
-      }
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
       try {
-        const body = JSON.parse(await readBody(request))
+        const body = JSON.parse(await request.text())
         const sessionId = body?.sessionId
         if (typeof sessionId !== 'string' || SESSION_ID.test(sessionId) === false) {
-          respond(response, 400, { ok: false, code: 'invalid' })
-          return
+          return json(400, { ok: false, code: 'invalid' })
         }
-        respond(response, 200, await handle(hostCtx, sessionId, body))
+        return json(200, await handle(hostCtx, sessionId, body))
       } catch (error) {
         hostCtx.logger?.warn?.(`session-menu-plus: ${path} failed: ${String(error)}`)
-        respond(response, 500, { ok: false, code: 'failed' })
+        return json(500, { ok: false, code: 'failed', reason: `${String(error?.name ?? 'Error')}: ${String(error?.message ?? error)}` })
       }
     },
   }), `dsh-session-menu-plus: ${path}`)

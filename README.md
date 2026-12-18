@@ -40,7 +40,8 @@ loaded as a bundle.
   7. Remove the matching `spillStore` directory.
   8. Clear the registry's in-memory index (`headers`/`sessionPaths`/`missingSessionPaths`/`invalidSessionPaths`) so a stale list cannot re-materialise the row.
   9. `emit('api-session/removed')`; the Client refreshes its Session list.
-- **Host services are all taken through `ctx.get()`**; a missing one degrades to a skipped step rather than a hard dependency. `webServer` and `connection` come from `ctx.inject`.
+- **Routes** go through `connection.fetch.register({ path, methods, requestBody, fetch })`: 0.3 hands a Fetch `Request` and takes a `Response`. `webServer.register` is the shell's own node-style carrier and never receives a browser POST.
+- **Host services are all taken through `ctx.get()`**; a missing one degrades to a skipped step rather than a hard dependency.
 
 ## Known limits
 
