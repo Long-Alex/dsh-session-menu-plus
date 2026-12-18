@@ -15,10 +15,7 @@
  * @module dsh-session-menu-plus
  */
 
-// The whole bundle lives in one expression: a re-executed script may not declare
-// any top-level binding, and 0.3's loader needs the record registered the moment
-// this script finishes.
-;(() => window.__ModuleLoader__.load({
+window.__ModuleLoader__.load({
   id: 'dsh-session-menu-plus',
   factory(require) {
     const React = require('react')
@@ -1335,4 +1332,4 @@
       fileMenu: { registerFileMenu, zh, en },
     }
   },
-}))()
+})

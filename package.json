@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-menu-plus",
-  "version": "1.7.5",
+  "version": "1.7.6",
   "description": "DeepSeek Harness plugin: right-click Session menu rows built on 0.3's own capabilities, Session move between workspaces, Session deletion, and the file and directory rows 0.3 leaves out",
   "keywords": [
     "dsh",
@@ -52,10 +52,8 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./fs-ops": "./fs-ops.js",
-    "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg",
-    "./package.json": "./package.json"
+    "./icon": "./icon.svg"
   },
   "engines": {
     "dsh": ">=0.3.0-rc.4"
