@@ -37,12 +37,31 @@ export const inject = ['webServer', 'connection']
  * @param status - HTTP status code.
  * @param value - JSON-serializable body.
  */
-/** One JSON Fetch response; 0.3's route contract answers with a Response. */
-function json(status, value) {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
-  })
+/** One JSON reply on the node-style web carrier. */
+function sendJson(response, status, value) {
+  response.statusCode = status
+  response.setHeader('content-type', 'application/json; charset=utf-8')
+  response.setHeader('cache-control', 'no-store')
+  response.end(JSON.stringify(value))
+}
+
+/** 405 with the route's one supported method, as the shipped routes answer it. */
+function sendMethodNotAllowed(response, allow) {
+  response.statusCode = 405
+  response.setHeader('allow', allow)
+  response.end()
+}
+
+/** Read a bounded request body as UTF-8 text; the routes' bodies are tiny. */
+async function readBoundedBody(request) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of request) {
+    size += chunk.byteLength
+    if (size > 1_000_000) throw new Error('request body is too large')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 /**
@@ -258,25 +277,40 @@ export function apply(ctx) {
    * @param handle - answers one validated Session identity.
    */
   function mount(hostCtx, path, handle) {
-    // 0.3 serves plugin routes through `connection.fetch`, which hands a Fetch
-    // `Request` (already body-buffered) and takes a `Response`. `webServer.register`
-    // still exists for the shell's own use, but its node-style handler never sees
-    // a browser POST — the carrier answers it with an empty body.
-    hostCtx.effect(() => hostCtx.connection.fetch.register({
+    // The shipped custom routes in 0.3 (`host-open-in-app`) use the node-style
+    // `webServer.register` with `kind`/`auth` and check `peer.principal` themselves;
+    // `connection.fetch` is for the RPC carrier, which rejects anything that is
+    // not its own envelope.
+    hostCtx.effect(() => hostCtx.webServer.register({
+      kind: 'exact',
+      auth: 'required',
       path,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (request) => {
+      handler: async (request, response, peer) => {
+        if (peer?.principal?.kind !== 'owner') {
+          sendJson(response, 403, { ok: false, code: 'forbidden' })
+          return
+        }
+        if (request.method !== 'POST') {
+          sendMethodNotAllowed(response, 'POST')
+          return
+        }
+        let body
         try {
-          const body = JSON.parse(await request.text())
-          const sessionId = body?.sessionId
-          if (typeof sessionId !== 'string' || SESSION_ID.test(sessionId) === false) {
-            return json(400, { ok: false, code: 'invalid' })
-          }
-          return json(200, await handle(hostCtx, sessionId, body))
+          body = JSON.parse(await readBoundedBody(request))
+        } catch {
+          sendJson(response, 400, { ok: false, code: 'invalid', reason: 'request body is not JSON' })
+          return
+        }
+        const sessionId = body?.sessionId
+        if (typeof sessionId !== 'string' || SESSION_ID.test(sessionId) === false) {
+          sendJson(response, 400, { ok: false, code: 'invalid', reason: 'sessionId is not one' })
+          return
+        }
+        try {
+          sendJson(response, 200, await handle(hostCtx, sessionId, body))
         } catch (error) {
           hostCtx.logger?.warn?.(`session-menu-plus: ${path} failed: ${String(error)}`)
-          return json(500, { ok: false, code: 'failed', reason: `${String(error?.name ?? 'Error')}: ${String(error?.message ?? error)}` })
+          sendJson(response, 500, { ok: false, code: 'failed', reason: `${String(error?.name ?? 'Error')}: ${String(error?.message ?? error)}` })
         }
       },
     }), `dsh-session-menu-plus: ${path}`)

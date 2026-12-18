@@ -36,8 +36,8 @@ async function mount(options = {}) {
   const archived = []
   const ctx = {
     head: {},
-    // 0.3 serves plugin routes through connection.fetch.
-    connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } },
+    // The shipped custom routes use the node-style web carrier.
+    webServer: { register: (route) => { routes.push(route); return () => {} } },
     agents: { get: (id) => (options.running === true && id === SESSION ? { status: 'running' } : undefined) },
     sessions: { get: () => undefined },
     sessionPersistence: {
@@ -88,13 +88,21 @@ async function mount(options = {}) {
  * @returns the recorded status and parsed reply.
  */
 async function call(route, body) {
-  const request = new Request(`http://host${route.path}`, {
+  const request = {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  })
-  const response = await route.fetch(request)
-  return { status: response.status, value: await response.json() }
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+    },
+  }
+  const recorded = { status: 0, payload: '' }
+  const response = {
+    statusCode: 0,
+    setHeader() {},
+    end(payload) { recorded.payload = payload ?? ''; recorded.status = this.statusCode },
+  }
+  await route.handler(request, response, { principal: { kind: 'owner' } })
+  return { status: recorded.status, value: JSON.parse(recorded.payload) }
 }
 
 test('deletes one stored Session and withdraws its catalog row', async () => {
@@ -122,7 +130,7 @@ test('deletes a stored Session this process also holds live', async () => {
   const emitted = []
   const liveEntry = { id: LIVE }
   const local = {
-    connection: { fetch: { register: (route) => { routes.push(route); return () => {} } } },
+    webServer: { register: (route) => { routes.push(route); return () => {} } },
     agents: { get: () => undefined },
     sessions: {
       get: (id) => (id === LIVE ? { header: { id, cwd: '/tmp' } } : undefined),
@@ -158,6 +166,6 @@ test('reports a Session the store does not have', async () => {
 test('refuses a Session identity that is not one', async () => {
   const { route } = await mount()
   assert.deepEqual(await call(route, JSON.stringify({ sessionId: '../../etc' })), {
-    status: 400, value: { ok: false, code: 'invalid' },
+    status: 400, value: { ok: false, code: 'invalid', reason: 'sessionId is not one' },
   })
 })

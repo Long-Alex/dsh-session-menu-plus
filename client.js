@@ -833,6 +833,10 @@ window.__ModuleLoader__.load({
           return { ok: false, code: 'failed', reason: said ? `HTTP ${response.status}: ${said}` : `HTTP ${response.status} with no body` }
         }
         if (body === undefined) return { ok: false, code: 'failed', reason: `HTTP ${response.status} with no body` }
+        // A 405 is the carrier refusing a verb before our handler ever ran.
+        if (response.status === 405) {
+          return { ok: false, code: 'failed', reason: 'HTTP 405: the route stopped this POST before it reached the handler' }
+        }
         // The status is always a clue, even when the body carries none.
         if (body?.ok === false) {
           return body.reason === undefined && response.status >= 400
