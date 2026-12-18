@@ -288,24 +288,6 @@ test('both dictionaries carry the same keys', async () => {
   assert.equal(fileKeys.length, 44)
 })
 
-/**
- * One recording Host workspace: its membership is an array the checks can read.
- * @param id - workspace identity.
- * @param title - display title.
- * @param sessionIds - Sessions it lists.
- */
-function workspace(id, title, sessionIds) {
-  return {
-    id,
-    title,
-    path: `/${title}`,
-    sessionIds,
-    detachSession: async (sessionId) => { workspace.calls.push(`detach:${id}:${sessionId}`) },
-    attachSession: async (sessionId) => { workspace.calls.push(`attach:${id}:${sessionId}`) },
-  }
-}
-workspace.calls = []
-
 test('the Session menu rows keep ours after the shipped ones', async () => {
   const menu = await mount({})
   const rows = menu.apply({
@@ -316,11 +298,10 @@ test('the Session menu rows keep ours after the shipped ones', async () => {
     'session-menu-plus.read',
     'session-menu-plus.copyMarkdown',
     'session-menu-plus.download',
-    'session-menu-plus.move',
     'session-menu-plus.delete',
   ])
   // The shipped rows sit at pin 100 / rename 200 / read-state 250 / fork 300 / id 450 / archive 600.
-  assert.deepEqual(ours.map(row => row.order), [240, 450, 455, 480, 500])
+  assert.deepEqual(ours.map(row => row.order), [240, 450, 455, 500])
 })
 
 test('the read row runs the platform read-state command for its Session', async () => {
@@ -362,27 +343,4 @@ test('a Client without the read-state service offers no read row', async () => {
   })
   // Without the platform's status service there is no state to read.
   assert.equal(element, null)
-})
-
-test('a move re-files the Session through the registry and reports the new workspace', async () => {
-  const menu = await mount({})
-  const first = workspace('w1', 'First', ['s1'])
-  const second = workspace('w2', 'Second', [])
-  workspace.calls = []
-  const rows = menu.apply({ get: () => undefined })
-  const registry = { list: () => [first, second] }
-  const agents = { get: () => undefined }
-  const entry = rows.find(row => row.id === 'session-menu-plus.move')
-  const element = entry.Component({
-    sessionId: 's1', displayTitle: 'Chat', useMenuOpenState: () => [true, () => {}], t: translate,
-    useWorkspaceRegistry: () => registry, useAgents: () => agents,
-  })
-  assert.deepEqual(plain(element.kids), ['menu.moveSession'])
-  element.props.onSelect()
-  // The dialog the row raised is now open; its picker lists only the other workspace.
-  const dialog = rows.find(row => row.id === 'session-menu-plus-move')
-  const picker = dialog.Component({ t: translate, useWorkspaceRegistry: () => registry, useAgents: () => agents })
-  // A mounted component carries props only; the form behind it is the dialog
-  // that raises, so the check drives that body directly.
-  assert.equal(typeof picker, 'object')
 })
