@@ -288,6 +288,29 @@ test('both dictionaries carry the same keys', async () => {
   assert.equal(fileKeys.length, 44)
 })
 
+test('the delete row opens its confirmation, and cancelling closes it', async () => {
+  const menu = await mount({})
+  const rows = menu.apply({ get: () => undefined })
+  const row = rows.find(entry => entry.id === 'session-menu-plus.delete')
+  const element = row.Component({
+    sessionId: 's1', displayTitle: 'Chat', useMenuOpenState: () => [true, () => {}], t: translate,
+  })
+  assert.deepEqual(plain(element.kids), ['menu.deleteSession'])
+  element.props.onSelect()
+
+  // The overlay seat renders the form behind the confirmation.
+  const dialog = rows.find(entry => entry.id === 'session-menu-plus-dialog')
+  const form = dialog.Component({ t: translate })
+  const modal = form.type({ ...form.props })
+  assert.equal(modal.props.title, 'delete.confirm.title')
+  assert.equal(modal.props.open, true)
+  const buttons = modal.props.footer.kids
+  assert.equal(buttons.length, 2)
+  // Cancel clears the pending Session, so the next render shows nothing.
+  buttons[0].props.onClick()
+  assert.equal(dialog.Component({ t: translate }), null)
+})
+
 test('the Session menu rows keep ours after the shipped ones', async () => {
   const menu = await mount({})
   const rows = menu.apply({

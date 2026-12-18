@@ -799,6 +799,7 @@ window.__ModuleLoader__.load({
       return () => { listeners.delete(listener) }
     }
 
+    const usePending = () => React.useSyncExternalStore(subscribe, () => pending)
     const useNotice = () => React.useSyncExternalStore(subscribe, () => notice)
 
     /** Show one notice; a new key restarts the banner. */
