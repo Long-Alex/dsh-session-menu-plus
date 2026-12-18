@@ -1217,14 +1217,11 @@ window.__ModuleLoader__.load({
       })
     }
 
-    const inject = [
-      'slots', 'locale', 'sessions', 'workspaces',
-      // The Host services the move needs: the registry owns membership, the
-      // agents service owns the running check. A file tree row cannot be moved.
-      'workspaceRegistry', 'agents',
-      // The rows that reuse 0.3's own capability instead of re-implementing it.
-      'commands', 'uiSession',
-    ]
+    // Only services this half is handed as `ctx`: the menu slots and the session
+    // catalog. Everything else the rows need arrives through the menu's own
+    // injected hooks, so parking on a service this build does not mount would
+    // hold the whole plugin at "waiting for activation".
+    const inject = ['slots', 'locale', 'sessions']
 
     /**
      * Keep only the fallbacks here: the Session rows read the platform's services

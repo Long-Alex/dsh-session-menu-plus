@@ -68,8 +68,9 @@ async function mount(options = {}) {
   assert.equal(entry.id, 'dsh-session-menu-plus')
   const module = entry.factory(load)
   assert.equal(typeof module.apply, 'function')
-  assert.deepEqual([...module.inject],
-    ['slots', 'locale', 'sessions', 'workspaces', 'workspaceRegistry', 'agents', 'commands', 'uiSession'])
+  // A service this build does not mount parks the whole plugin at
+  // "waiting for activation", so the list stays at what `ctx` is really used for.
+  assert.deepEqual([...module.inject], ['slots', 'locale', 'sessions'])
   assert.equal(typeof module.fileMenu.registerFileMenu, 'function')
 
   const menus = []
